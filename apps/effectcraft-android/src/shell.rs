@@ -4,22 +4,30 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
+use effectcraft_engine::project::render_queue::RenderStatus;
 use effectcraft_ui_egui::{DialogDone, EffectcraftApp, FileDialog};
 use egui::Event;
+use serde_json::json;
 use winit::platform::android::activity::{AndroidApp, AndroidAppWaker};
 
 use crate::audio;
 use crate::jni_bridge;
 use crate::keys::{android_key_to_egui, android_meta_to_modifiers, safe_area_from_px};
+use crate::stylus::{AndroidPointers, MotionBatch};
 
 const SAF_MODE_OPEN: i32 = 0;
 const SAF_MODE_SAVE: i32 = 1;
 const SAF_MODE_FOLDER: i32 = 2;
 
+type AppAction = Box<dyn FnOnce(&mut EffectcraftApp) + Send>;
+
 pub struct ShellHub {
+    pointers: Mutex<AndroidPointers>,
     ime_events: Mutex<Vec<Event>>,
+    actions: Mutex<Vec<AppAction>>,
     safe_area_px: Mutex<[f32; 4]>,
     pending_saf: Mutex<HashMap<i32, DialogDone>>,
     next_saf_id: AtomicI32,
@@ -32,7 +40,9 @@ static HUB: OnceLock<Arc<ShellHub>> = OnceLock::new();
 pub fn hub() -> Arc<ShellHub> {
     Arc::clone(HUB.get_or_init(|| {
         Arc::new(ShellHub {
+            pointers: Mutex::new(AndroidPointers::default()),
             ime_events: Mutex::new(Vec::new()),
+            actions: Mutex::new(Vec::new()),
             safe_area_px: Mutex::new([0.0; 4]),
             pending_saf: Mutex::new(HashMap::new()),
             next_saf_id: AtomicI32::new(1),
@@ -54,6 +64,16 @@ impl ShellHub {
         if let Some(waker) = self.waker.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             waker.wake();
         }
+    }
+
+    pub fn push_motion(&self, batch: MotionBatch) {
+        self.pointers.lock().unwrap_or_else(|e| e.into_inner()).push_batch(batch);
+        self.wake();
+    }
+
+    pub fn push_action(&self, action: AppAction) {
+        self.actions.lock().unwrap_or_else(|e| e.into_inner()).push(action);
+        self.wake();
     }
 
     pub fn set_safe_area_insets(&self, insets_px: [f32; 4]) {
@@ -135,13 +155,141 @@ pub fn run_android(android_app: AndroidApp) -> Result<(), String> {
     .map_err(|e| format!("eframe Android error: {e}"))
 }
 
+fn open_or_import(app: &mut EffectcraftApp, paths: Vec<String>) {
+    let (projects, media): (Vec<String>, Vec<String>) = paths.into_iter().partition(|p| p.to_ascii_lowercase().ends_with(".ecproj"));
+    if let Some(p) = projects.last()
+        && let Err(e) = app.session.execute("file.open", json!({"path": p}))
+    {
+        app.ui.status = e.to_string();
+    }
+    if !media.is_empty() {
+        match app.session.execute("file.import", json!({"paths": media})) {
+            Ok(r) => {
+                if let Some(errs) = r["errors"].as_array().filter(|e| !e.is_empty()) {
+                    app.ui.status = errs.iter().filter_map(|e| e.as_str()).collect::<Vec<_>>().join("; ");
+                }
+            }
+            Err(e) => app.ui.status = e.to_string(),
+        }
+    }
+}
+
+fn apply_save_path(app: &mut EffectcraftApp, default_name: &str, path: String) {
+    let item_id = app
+        .session
+        .project
+        .render_queue
+        .iter()
+        .find(|it| !default_name.is_empty() && (it.output.output == default_name || default_name.ends_with(&it.output.output)))
+        .or_else(|| app.session.project.render_queue.iter().find(|it| matches!(it.status, RenderStatus::Queued)))
+        .map(|it| it.id);
+    if !default_name.to_ascii_lowercase().ends_with(".ecproj")
+        && let Some(id) = item_id
+    {
+        if let Err(e) = app.session.execute("renderQueue.setOutput", json!({"item": id, "path": path})) {
+            app.ui.status = e.to_string();
+        }
+        return;
+    }
+    if let Err(e) = app.session.execute("file.saveAs", json!({"path": path})) {
+        app.ui.status = e.to_string();
+    }
+}
+
 fn install_hooks(app: &mut EffectcraftApp, hub: Arc<ShellHub>) {
-    app.hooks.file_dialog_async = Some(Box::new(move |dialog, done| {
-        hub.start_saf(dialog, done);
+    let h_async = Arc::clone(&hub);
+    app.hooks.file_dialog_async = Some(Box::new(move |dialog, done| h_async.start_saf(dialog, done)));
+
+    let h_files = Arc::clone(&hub);
+    app.hooks.pick_files = Some(Box::new(move |exts: &[&str]| {
+        let h = Arc::clone(&h_files);
+        let owned: Vec<String> = exts.iter().map(|e| (*e).to_string()).collect();
+        h_files.start_saf(
+            FileDialog::Open { exts: owned, many: true },
+            Box::new(move |res| match res {
+                Ok(paths) if !paths.is_empty() => h.push_action(Box::new(move |app| open_or_import(app, paths))),
+                Err(err) => h.push_action(Box::new(move |app| app.ui.status = err)),
+                _ => {}
+            }),
+        );
+        Vec::new()
     }));
+
+    let h_proj = Arc::clone(&hub);
+    app.hooks.pick_open_project = Some(Box::new(move || {
+        let h = Arc::clone(&h_proj);
+        h_proj.start_saf(
+            FileDialog::OpenProject,
+            Box::new(move |res| match res {
+                Ok(paths) if !paths.is_empty() => h.push_action(Box::new(move |app| open_or_import(app, paths))),
+                Err(err) => h.push_action(Box::new(move |app| app.ui.status = err)),
+                _ => {}
+            }),
+        );
+        None
+    }));
+
+    let h_save = Arc::clone(&hub);
+    app.hooks.pick_save = Some(Box::new(move |default_name: &str| {
+        spawn_async_save(&h_save, default_name);
+        None
+    }));
+
+    let h_save_file = Arc::clone(&hub);
+    app.hooks.pick_save_file = Some(Box::new(move |default_name: &str, _ext: &str| {
+        spawn_async_save(&h_save_file, default_name);
+        None
+    }));
+
+    let h_folder = Arc::clone(&hub);
+    app.hooks.pick_folder = Some(Box::new(move || {
+        let h = Arc::clone(&h_folder);
+        h_folder.start_saf(
+            FileDialog::Folder,
+            Box::new(move |res| match res {
+                Ok(paths) if !paths.is_empty() => {
+                    let folder = paths[0].clone();
+                    h.push_action(Box::new(move |app| {
+                        let ids: Vec<u64> = app
+                            .session
+                            .project
+                            .render_queue
+                            .iter()
+                            .filter(|it| matches!(it.status, RenderStatus::Queued))
+                            .map(|it| it.id)
+                            .collect();
+                        if !ids.is_empty() {
+                            let _ = app.session.execute("renderQueue.setOutput", json!({"items": ids, "folder": folder}));
+                        }
+                        app.ui.status = format!("Folder: {folder}");
+                    }));
+                }
+                Err(err) => h.push_action(Box::new(move |app| app.ui.status = err)),
+                _ => {}
+            }),
+        );
+        None
+    }));
+
     app.hooks.audio_device = Some(Box::new(audio::open));
     app.hooks.audio_devices = Some(Box::new(|| vec!["Android AudioTrack".into()]));
     app.hooks.clipboard_text = Some(Box::new(jni_bridge::get_clipboard_text));
+}
+
+fn spawn_async_save(hub: &Arc<ShellHub>, default_name: &str) {
+    let h = Arc::clone(hub);
+    let def = default_name.to_string();
+    hub.start_saf(
+        FileDialog::save(default_name),
+        Box::new(move |res| match res {
+            Ok(paths) if !paths.is_empty() => {
+                let chosen = paths[0].clone();
+                h.push_action(Box::new(move |app| apply_save_path(app, &def, chosen)));
+            }
+            Err(err) => h.push_action(Box::new(move |app| app.ui.status = err)),
+            _ => {}
+        }),
+    );
 }
 
 struct AndroidShell {
@@ -154,6 +302,8 @@ impl eframe::App for AndroidShell {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         let insets_px = *self.hub.safe_area_px.lock().unwrap_or_else(|e| e.into_inner());
         raw.safe_area_insets = Some(safe_area_from_px(insets_px, ctx.pixels_per_point()));
+        let mut ptr_events = self.hub.pointers.lock().unwrap_or_else(|e| e.into_inner()).drain_events(ctx.pixels_per_point());
+        raw.events.append(&mut ptr_events);
         let mut events = self.hub.ime_events.lock().unwrap_or_else(|e| e.into_inner());
         if !events.is_empty() {
             raw.events.append(&mut events);
@@ -163,18 +313,25 @@ impl eframe::App for AndroidShell {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        self.app.tick(ctx, frame);
-        let wants_kb = ctx.egui_wants_keyboard_input();
-        if wants_kb != self.ime_open {
-            self.ime_open = wants_kb;
-            jni_bridge::set_soft_keyboard_visible(wants_kb);
+        let actions = std::mem::take(&mut *self.hub.actions.lock().unwrap_or_else(|e| e.into_inner()));
+        for action in actions {
+            action(&mut self.app);
         }
+        self.app.tick(ctx, frame);
         self.app.finish_ime_logic(ctx);
         self.app.close_path(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.app.ui(ui, frame);
+        let wants_ime = ui.ctx().output(|o| o.ime.is_some());
+        if wants_ime != self.ime_open {
+            self.ime_open = wants_ime;
+            jni_bridge::set_soft_keyboard_visible(wants_ime);
+        }
+        if self.hub.pointers.lock().unwrap_or_else(|e| e.into_inner()).has_pending_timer() {
+            ui.ctx().request_repaint_after(Duration::from_millis(20));
+        }
     }
 
     fn on_exit(&mut self) {

@@ -4,11 +4,12 @@ use std::sync::{Mutex, OnceLock};
 
 use jni::JNIEnv;
 use jni::JavaVM;
-use jni::objects::{GlobalRef, JClass, JObject, JObjectArray, JString, JValue};
-use jni::sys::{jboolean, jfloat, jint};
+use jni::objects::{GlobalRef, JClass, JFloatArray, JObject, JObjectArray, JString, JValue};
+use jni::sys::{jboolean, jfloat, jint, jlong};
 use winit::platform::android::activity::AndroidApp;
 
 use crate::shell;
+use crate::stylus::{MotionBatch, unpack_samples};
 
 struct ActivityHandle {
     vm: JavaVM,
@@ -84,28 +85,17 @@ pub fn request_saf_dialog(request_id: i32, mode: i32, suggested_name: &str, allo
     })
 }
 
-pub fn audio_open(sample_rate: u32) -> Result<(), String> {
+pub fn start_audio_out(sample_rate: u32) -> Result<(), String> {
     let rate = i32::try_from(sample_rate).map_err(|_| "invalid sample rate".to_string())?;
     with_activity(|env, act| {
-        let ok = env.call_method(act, "audioOpen", "(I)Z", &[JValue::Int(rate)]).map_err(|e| e.to_string())?.z().map_err(|e| e.to_string())?;
+        let ok = env.call_method(act, "startAudioOut", "(I)Z", &[JValue::Int(rate)]).map_err(|e| e.to_string())?.z().map_err(|e| e.to_string())?;
         if ok { Ok(()) } else { Err("Android AudioTrack open failed".to_string()) }
     })
 }
 
-pub fn audio_write(samples: &[f32]) -> Result<(), String> {
-    let len = i32::try_from(samples.len()).map_err(|_| "audio buffer too large".to_string())?;
-    with_activity(|env, act| {
-        let arr = env.new_float_array(len).map_err(|e| e.to_string())?;
-        env.set_float_array_region(&arr, 0, samples).map_err(|e| e.to_string())?;
-        let obj = JObject::from(arr);
-        env.call_method(act, "audioWrite", "([F)V", &[JValue::Object(&obj)]).map_err(|e| e.to_string())?;
-        Ok(())
-    })
-}
-
-pub fn audio_close() {
+pub fn stop_audio_out() {
     let _ = with_activity(|env, act| {
-        env.call_method(act, "audioClose", "()V", &[]).map_err(|e| e.to_string())?;
+        env.call_method(act, "stopAudioOut", "()V", &[]).map_err(|e| e.to_string())?;
         Ok(())
     });
 }
@@ -201,4 +191,47 @@ pub extern "system" fn Java_ai_storyteller_effectcraft_EffectCraftActivity_nativ
     meta_state: jint,
 ) {
     shell::hub().push_key(key_code, pressed != 0, meta_state);
+}
+
+// SAFETY: Called by `EffectCraftActivity` via JNI with packed 5-float pointer samples.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ai_storyteller_effectcraft_EffectCraftActivity_nativeOnPointerBatch(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    action: jint,
+    pointer_id: jint,
+    tool_type: jint,
+    buttons: jint,
+    samples: JFloatArray<'_>,
+) {
+    let Ok(len) = env.get_array_length(&samples) else { return };
+    if len <= 0 {
+        return;
+    }
+    let mut buf = vec![0.0_f32; len as usize];
+    if env.get_float_array_region(&samples, 0, &mut buf).is_err() {
+        return;
+    }
+    let unpacked = unpack_samples(&buf);
+    if unpacked.is_empty() {
+        return;
+    }
+    shell::hub().push_motion(MotionBatch { action, pointer_id, tool_type, buttons, samples: unpacked });
+}
+
+// SAFETY: Called by `EffectCraftActivity`'s audio thread to pull interleaved f32 stereo PCM.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ai_storyteller_effectcraft_EffectCraftActivity_nativeAudioFill(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    out_array: JFloatArray<'_>,
+    playback_head_frames: jlong,
+) {
+    let Ok(len) = env.get_array_length(&out_array) else { return };
+    if len <= 0 {
+        return;
+    }
+    let mut buf = vec![0.0_f32; len as usize];
+    crate::audio::fill_audio_buffer(&mut buf, playback_head_frames.max(0) as u64);
+    let _ = env.set_float_array_region(&out_array, 0, &buf);
 }
