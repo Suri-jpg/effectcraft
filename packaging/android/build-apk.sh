@@ -75,7 +75,7 @@ cp "$WORK_DIR/dex/classes.dex" "$WORK_DIR/stage/classes.dex"
 )
 
 echo "==> 6/7 Aligning APK (16KB page alignment) & signing"
-"$ZIPALIGN" -f -p -P 16 4 "$WORK_DIR/unaligned.apk" "$WORK_DIR/aligned.apk"
+"$ZIPALIGN" -f -P 16 4 "$WORK_DIR/unaligned.apk" "$WORK_DIR/aligned.apk"
 "$ZIPALIGN" -c -P 16 4 "$WORK_DIR/aligned.apk"
 
 KEYSTORE="$WORK_DIR/signing.keystore"
