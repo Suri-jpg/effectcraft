@@ -359,9 +359,9 @@ public class EffectCraftActivity extends NativeActivity {
     private void initSafSaveSync() {
         SharedPreferences prefs = getSharedPreferences(PREFS_SAF_SAVES, MODE_PRIVATE);
         for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
-            if (entry.getValue() instanceof String uriStr) {
+            if (entry.getValue() instanceof String) {
                 try {
-                    safSaveTargets.put(entry.getKey(), Uri.parse(uriStr));
+                    safSaveTargets.put(entry.getKey(), Uri.parse((String) entry.getValue()));
                 } catch (Throwable ignored) {
                 }
             }
