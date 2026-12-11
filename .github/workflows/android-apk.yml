@@ -78,19 +78,37 @@ jobs:
           bash packaging/android/build-apk.sh
           unzip -l dist/android/effectcraft-android-tablet-arm64.apk | grep -E "classes.dex|lib/arm64-v8a/libeffectcraft_android.so|AndroidManifest.xml"
 
-      - name: Upload Android Tablet APK artifact
+      - name: Prepare APK name & release notes
+        run: |
+          cp "dist/android/effectcraft-android-tablet-arm64.apk" "dist/android/EffectCraft-v1.${{ github.run_number }}.apk"
+          PREV_TAG="$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)"
+          {
+            echo "## Novidades desta atualização (EffectCraft v1.${{ github.run_number }})"
+            echo ""
+            if [[ -n "$PREV_TAG" ]]; then
+              git log --no-merges --pretty=format:"- %s" "${PREV_TAG}..HEAD" | head -n 20
+            else
+              git log --no-merges -n 10 --pretty=format:"- %s"
+            fi
+            echo ""
+            echo ""
+            echo "---"
+            echo "Instale o arquivo `EffectCraft-v1.${{ github.run_number }}.apk` diretamente no seu tablet Android."
+          } > RELEASE_NOTES.md
+
+      - name: Upload EffectCraft APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: effectcraft-android-tablet-apk
-          path: dist/android/effectcraft-android-tablet-arm64.apk
+          name: EffectCraft-v1.${{ github.run_number }}
+          path: dist/android/EffectCraft-v1.${{ github.run_number }}.apk
           if-no-files-found: error
 
       - name: Create Tag & GitHub Release with APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: android-v${{ github.run_number }}
-          name: EffectCraft Android Tablet (Build #${{ github.run_number }})
+          tag_name: v1.${{ github.run_number }}
+          name: EffectCraft v1.${{ github.run_number }}
           target_commitish: ${{ github.sha }}
-          body_path: README_ANDROID.md
-          files: dist/android/effectcraft-android-tablet-arm64.apk
+          body_path: RELEASE_NOTES.md
+          files: dist/android/EffectCraft-v1.${{ github.run_number }}.apk
           prerelease: true
