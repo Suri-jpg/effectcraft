@@ -164,7 +164,7 @@ impl eframe::App for AndroidShell {
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.app.tick(ctx, frame);
-        let wants_kb = ctx.wants_keyboard_input();
+        let wants_kb = ctx.egui_wants_keyboard_input();
         if wants_kb != self.ime_open {
             self.ime_open = wants_kb;
             jni_bridge::set_soft_keyboard_visible(wants_kb);
