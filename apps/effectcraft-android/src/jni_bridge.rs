@@ -55,6 +55,15 @@ pub fn set_soft_keyboard_visible(visible: bool) {
     });
 }
 
+pub fn set_clipboard_text(text: &str) -> Result<(), String> {
+    with_activity(|env, act| {
+        let s = env.new_string(text).map_err(|e| e.to_string())?;
+        let obj = JObject::from(s);
+        env.call_method(act, "setClipboardText", "(Ljava/lang/String;)V", &[JValue::Object(&obj)]).map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
 pub fn get_clipboard_text() -> Option<String> {
     with_activity(|env, act| {
         let val = env.call_method(act, "getClipboardText", "()Ljava/lang/String;", &[]).map_err(|e| e.to_string())?;

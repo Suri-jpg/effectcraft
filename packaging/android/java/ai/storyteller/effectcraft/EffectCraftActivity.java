@@ -17,6 +17,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.FileObserver;
 import android.os.Process;
+import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.InputType;
@@ -31,6 +32,7 @@ import android.view.WindowInsetsController;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.webkit.MimeTypeMap;
 import android.widget.EditText;
 
 import java.io.File;
@@ -58,6 +60,7 @@ public class EffectCraftActivity extends NativeActivity {
     private static final int SAF_MODE_FOLDER = 2;
     private static final String IME_SENTINEL = "\u200B\u200B";
     private static final String PREFS_SAF_SAVES = "saf_save_targets";
+    private static final String PREFS_SAF_TREES = "ec_saf_tree_targets";
 
     private static native void nativeRegisterActivity(EffectCraftActivity activity);
     private static native void nativeOnSafeAreaInsets(float left, float top, float right, float bottom);
@@ -69,6 +72,7 @@ public class EffectCraftActivity extends NativeActivity {
 
     private final Map<Integer, Integer> pendingModes = new HashMap<>();
     private final ConcurrentHashMap<String, Uri> safSaveTargets = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Uri> safTreeTargets = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> safSaveStamps = new ConcurrentHashMap<>();
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService syncScheduler = Executors.newSingleThreadScheduledExecutor();
@@ -76,9 +80,13 @@ public class EffectCraftActivity extends NativeActivity {
     private EditText imeBridge;
     private boolean resettingImeText = false;
     private boolean imeVisible = false;
+    private volatile String cachedClipboardText = null;
+    private ClipboardManager.OnPrimaryClipChangedListener clipListener;
 
     @SuppressWarnings("deprecation")
     private FileObserver safSaveObserver;
+    @SuppressWarnings("deprecation")
+    private FileObserver safImportObserver;
 
     private final Object audioLock = new Object();
     private volatile boolean audioRunning = false;
@@ -90,6 +98,7 @@ public class EffectCraftActivity extends NativeActivity {
         super.onCreate(savedInstanceState);
         getWindow().takeInputQueue(null);
         nativeRegisterActivity(this);
+        initClipboardCache();
         installImeBridge();
         applyTabletImmersiveMode();
         initSafSaveSync();
@@ -100,6 +109,7 @@ public class EffectCraftActivity extends NativeActivity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             applyTabletImmersiveMode();
+            refreshClipboardCacheOnUiThread();
         }
     }
 
@@ -123,9 +133,51 @@ public class EffectCraftActivity extends NativeActivity {
             safSaveObserver.stopWatching();
             safSaveObserver = null;
         }
+        if (safImportObserver != null) {
+            safImportObserver.stopWatching();
+            safImportObserver = null;
+        }
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && clipListener != null) {
+                cm.removePrimaryClipChangedListener(clipListener);
+            }
+        } catch (Throwable ignored) {
+        }
+        syncAllSafTargets(true);
         syncScheduler.shutdownNow();
         ioExecutor.shutdown();
         super.onDestroy();
+    }
+
+    private void initClipboardCache() {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                clipListener = this::refreshClipboardCacheOnUiThread;
+                cm.addPrimaryClipChangedListener(clipListener);
+            }
+        } catch (Throwable ignored) {
+        }
+        refreshClipboardCacheOnUiThread();
+    }
+
+    private void refreshClipboardCacheOnUiThread() {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip()) {
+                cachedClipboardText = null;
+                return;
+            }
+            ClipData clip = cm.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) {
+                cachedClipboardText = null;
+                return;
+            }
+            CharSequence cs = clip.getItemAt(0).coerceToText(this);
+            cachedClipboardText = cs != null ? cs.toString() : null;
+        } catch (Throwable ignored) {
+        }
     }
 
     private void applyTabletImmersiveMode() {
@@ -325,34 +377,29 @@ public class EffectCraftActivity extends NativeActivity {
         });
     }
 
-    public String getClipboardText() {
-        final String[] holder = new String[1];
-        final Object latch = new Object();
-        synchronized (latch) {
-            runOnUiThread(() -> {
-                try {
-                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                    if (cm != null && cm.hasPrimaryClip()) {
-                        ClipData clip = cm.getPrimaryClip();
-                        if (clip != null && clip.getItemCount() > 0) {
-                            CharSequence cs = clip.getItemAt(0).coerceToText(this);
-                            if (cs != null) {
-                                holder[0] = cs.toString();
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {
-                }
-                synchronized (latch) {
-                    latch.notifyAll();
-                }
-            });
+    public void setClipboardText(String text) {
+        cachedClipboardText = text;
+        runOnUiThread(() -> {
             try {
-                latch.wait(500);
-            } catch (InterruptedException ignored) {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("EffectCraft", text));
+                }
+            } catch (Throwable ignored) {
             }
-        }
-        return holder[0];
+        });
+    }
+
+    public String getClipboardText() {
+        return cachedClipboardText;
+    }
+
+    private static boolean isTempName(String name) {
+        return name.endsWith(".tmp") || name.endsWith(".craft_tmp") || name.startsWith(".");
+    }
+
+    private static long computeStamp(File file) {
+        return (file.lastModified() << 20) ^ file.length();
     }
 
     @SuppressWarnings("deprecation")
@@ -361,47 +408,84 @@ public class EffectCraftActivity extends NativeActivity {
         for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
             if (entry.getValue() instanceof String) {
                 try {
-                    safSaveTargets.put(entry.getKey(), Uri.parse((String) entry.getValue()));
+                    String path = entry.getKey();
+                    safSaveTargets.put(path, Uri.parse((String) entry.getValue()));
+                    File f = new File(path);
+                    if (f.exists()) {
+                        safSaveStamps.put(path, computeStamp(f));
+                    }
                 } catch (Throwable ignored) {
                 }
             }
         }
-        File dir = safSaveDir();
-        safSaveObserver = new FileObserver(dir.getAbsolutePath(), FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO) {
+        SharedPreferences treePrefs = getSharedPreferences(PREFS_SAF_TREES, MODE_PRIVATE);
+        for (Map.Entry<String, ?> entry : treePrefs.getAll().entrySet()) {
+            if (entry.getValue() instanceof String) {
+                try {
+                    safTreeTargets.put(entry.getKey(), Uri.parse((String) entry.getValue()));
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        File savesDir = safSaveDir();
+        safSaveObserver = new FileObserver(savesDir.getAbsolutePath(), FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO) {
             @Override
             public void onEvent(int event, String path) {
-                if (path != null) {
-                    String full = new File(dir, path).getAbsolutePath();
-                    ioExecutor.execute(() -> syncOneSafTarget(full));
+                if (path != null && !isTempName(path)) {
+                    String full = new File(savesDir, path).getAbsolutePath();
+                    ioExecutor.execute(() -> syncOneSafTarget(full, true));
                 }
             }
         };
         safSaveObserver.startWatching();
-        syncScheduler.scheduleWithFixedDelay(this::syncAllSafTargets, 700, 700, TimeUnit.MILLISECONDS);
+
+        File importsDir = safImportsDir();
+        safImportObserver = new FileObserver(importsDir.getAbsolutePath(), FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO) {
+            @Override
+            public void onEvent(int event, String path) {
+                if (path != null && !isTempName(path)) {
+                    String full = new File(importsDir, path).getAbsolutePath();
+                    ioExecutor.execute(() -> syncOneSafTarget(full, true));
+                }
+            }
+        };
+        safImportObserver.startWatching();
+
+        syncScheduler.scheduleWithFixedDelay(() -> syncAllSafTargets(false), 700, 700, TimeUnit.MILLISECONDS);
     }
 
     private void flushSafSavesAsync() {
         if (!ioExecutor.isShutdown()) {
-            ioExecutor.execute(this::syncAllSafTargets);
+            ioExecutor.execute(() -> syncAllSafTargets(true));
         }
     }
 
-    private void syncAllSafTargets() {
+    private void syncAllSafTargets(boolean forceFlush) {
         for (String localPath : safSaveTargets.keySet()) {
-            syncOneSafTarget(localPath);
+            syncOneSafTarget(localPath, forceFlush);
+        }
+        for (Map.Entry<String, Uri> entry : safTreeTargets.entrySet()) {
+            File dir = new File(entry.getKey());
+            if (dir.isDirectory()) {
+                syncTreeDirectory(dir, entry.getValue(), forceFlush);
+            }
         }
     }
 
-    private void syncOneSafTarget(String localPath) {
+    private void syncOneSafTarget(String localPath, boolean forceFlush) {
         Uri uri = safSaveTargets.get(localPath);
         if (uri == null) {
             return;
         }
         File file = new File(localPath);
-        if (!file.exists() || file.length() <= 0) {
+        if (!file.exists() || isTempName(file.getName()) || file.length() <= 0) {
             return;
         }
-        long stamp = (file.lastModified() << 20) ^ file.length();
+        if (!forceFlush && (System.currentTimeMillis() - file.lastModified()) < 650L) {
+            return;
+        }
+        long stamp = computeStamp(file);
         Long prev = safSaveStamps.get(localPath);
         if (prev != null && prev == stamp) {
             return;
@@ -422,6 +506,103 @@ public class EffectCraftActivity extends NativeActivity {
         }
     }
 
+    private void syncTreeDirectory(File rootDir, Uri treeUri, boolean forceFlush) {
+        try {
+            String treeDocId = DocumentsContract.getTreeDocumentId(treeUri);
+            Uri rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId);
+            syncTreeFolderRecursive(rootDir, treeUri, rootDocUri, forceFlush);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void syncTreeFolderRecursive(File localDir, Uri treeUri, Uri parentDocUri, boolean forceFlush) {
+        File[] children = localDir.listFiles();
+        if (children == null) {
+            return;
+        }
+        for (File child : children) {
+            String name = child.getName();
+            if (isTempName(name)) {
+                continue;
+            }
+            if (child.isDirectory()) {
+                Uri subDocUri = findOrCreateTreeChild(treeUri, parentDocUri, name, DocumentsContract.Document.MIME_TYPE_DIR);
+                if (subDocUri != null) {
+                    syncTreeFolderRecursive(child, treeUri, subDocUri, forceFlush);
+                }
+                continue;
+            }
+            if (child.length() <= 0) {
+                continue;
+            }
+            if (!forceFlush && (System.currentTimeMillis() - child.lastModified()) < 650L) {
+                continue;
+            }
+            String absPath = child.getAbsolutePath();
+            long stamp = computeStamp(child);
+            Long prev = safSaveStamps.get(absPath);
+            if (prev != null && prev == stamp) {
+                continue;
+            }
+            Uri targetUri = findOrCreateTreeChild(treeUri, parentDocUri, name, guessMimeFromName(name));
+            if (targetUri == null) {
+                continue;
+            }
+            try (InputStream in = new FileInputStream(child);
+                 OutputStream out = getContentResolver().openOutputStream(targetUri, "wt")) {
+                if (out != null) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
+                    out.flush();
+                    safSaveStamps.put(absPath, stamp);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private Uri findOrCreateTreeChild(Uri treeUri, Uri parentDocUri, String displayName, String mimeType) {
+        String parentDocId = DocumentsContract.getDocumentId(parentDocUri);
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+        try (Cursor c = getContentResolver().query(
+                childrenUri,
+                new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME},
+                null,
+                null,
+                null)) {
+            if (c != null) {
+                while (c.moveToNext()) {
+                    String docId = c.getString(0);
+                    String existingName = c.getString(1);
+                    if (displayName.equals(existingName) && docId != null) {
+                        return DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            return DocumentsContract.createDocument(getContentResolver(), parentDocUri, mimeType, displayName);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String guessMimeFromName(String name) {
+        int dot = name.lastIndexOf('.');
+        if (dot >= 0 && dot + 1 < name.length()) {
+            String ext = name.substring(dot + 1).toLowerCase();
+            String mapped = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+            if (mapped != null && !mapped.isEmpty()) {
+                return mapped;
+            }
+        }
+        return "application/octet-stream";
+    }
+
     public void openSafDialog(final int requestId, final int mode, final String suggestedName, final boolean allowMultiple) {
         runOnUiThread(() -> {
             try {
@@ -429,15 +610,18 @@ public class EffectCraftActivity extends NativeActivity {
                 if (mode == SAF_MODE_SAVE) {
                     intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                     intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
                     intent.setType("*/*");
                     if (suggestedName != null && !suggestedName.isEmpty()) {
                         intent.putExtra(Intent.EXTRA_TITLE, suggestedName);
                     }
                 } else if (mode == SAF_MODE_FOLDER) {
                     intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
                 } else {
                     intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                     intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
                     intent.setType("*/*");
                     if (allowMultiple) {
                         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
@@ -470,12 +654,17 @@ public class EffectCraftActivity extends NativeActivity {
         try {
             if (mode == SAF_MODE_FOLDER) {
                 Uri treeUri = data.getData();
-                if (treeUri != null) {
-                    takePersistablePermissions(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                if (treeUri == null) {
+                    nativeOnSafResult(requestCode, new String[0], null);
+                    return;
                 }
-                File dir = new File(getFilesDir(), "exports");
+                takePersistablePermissions(treeUri, true);
+                File dir = new File(safTreesDir(), "tree_" + requestCode);
                 dir.mkdirs();
-                nativeOnSafResult(requestCode, new String[]{dir.getAbsolutePath()}, null);
+                String dirPath = dir.getAbsolutePath();
+                safTreeTargets.put(dirPath, treeUri);
+                getSharedPreferences(PREFS_SAF_TREES, MODE_PRIVATE).edit().putString(dirPath, treeUri.toString()).apply();
+                nativeOnSafResult(requestCode, new String[]{dirPath}, null);
                 return;
             }
             if (mode == SAF_MODE_SAVE) {
@@ -484,7 +673,7 @@ public class EffectCraftActivity extends NativeActivity {
                     nativeOnSafResult(requestCode, new String[0], null);
                     return;
                 }
-                takePersistablePermissions(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                takePersistablePermissions(uri, true);
                 String name = queryDisplayName(uri, "Untitled.ecproj");
                 File outFile = new File(safSaveDir(), requestCode + "_" + sanitizeName(name));
                 String localPath = outFile.getAbsolutePath();
@@ -501,9 +690,18 @@ public class EffectCraftActivity extends NativeActivity {
             ioExecutor.execute(() -> {
                 List<String> paths = new ArrayList<>();
                 for (Uri uri : uris) {
-                    takePersistablePermissions(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    boolean writable = takePersistablePermissions(uri, true);
                     try {
-                        paths.add(copyUriToImports(requestCode, uri));
+                        String localPath = copyUriToImports(requestCode, uri);
+                        if (writable) {
+                            File f = new File(localPath);
+                            if (f.exists()) {
+                                safSaveStamps.put(localPath, computeStamp(f));
+                            }
+                            safSaveTargets.put(localPath, uri);
+                            getSharedPreferences(PREFS_SAF_SAVES, MODE_PRIVATE).edit().putString(localPath, uri.toString()).apply();
+                        }
+                        paths.add(localPath);
                     } catch (Throwable ignored) {
                     }
                 }
@@ -518,11 +716,22 @@ public class EffectCraftActivity extends NativeActivity {
         }
     }
 
-    private void takePersistablePermissions(Uri uri, int flags) {
+    private boolean takePersistablePermissions(Uri uri, boolean preferWrite) {
+        if (preferWrite) {
+            try {
+                getContentResolver().takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                );
+                return true;
+            } catch (Throwable ignored) {
+            }
+        }
         try {
-            getContentResolver().takePersistableUriPermission(uri, flags);
+            getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
         } catch (Throwable ignored) {
         }
+        return false;
     }
 
     private List<Uri> extractUris(Intent data) {
@@ -551,6 +760,14 @@ public class EffectCraftActivity extends NativeActivity {
 
     private File safImportsDir() {
         File dir = new File(getFilesDir(), "saf_imports");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private File safTreesDir() {
+        File dir = new File(getFilesDir(), "saf_trees");
         if (!dir.exists()) {
             dir.mkdirs();
         }

@@ -9,7 +9,7 @@ use std::time::Duration;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
 use effectcraft_engine::project::render_queue::RenderStatus;
 use effectcraft_ui_egui::{DialogDone, EffectcraftApp, FileDialog};
-use egui::Event;
+use egui::{Event, Key};
 use serde_json::json;
 use winit::platform::android::activity::{AndroidApp, AndroidAppWaker};
 
@@ -53,7 +53,11 @@ pub fn hub() -> Arc<ShellHub> {
 }
 
 impl ShellHub {
-    fn set_waker(&self, waker: AndroidAppWaker) {
+    fn reset_for_relaunch(&self, waker: AndroidAppWaker) {
+        self.pending_saf.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.actions.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.ime_events.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        *self.pointers.lock().unwrap_or_else(|e| e.into_inner()) = AndroidPointers::default();
         *self.waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(waker);
     }
 
@@ -90,12 +94,21 @@ impl ShellHub {
 
     pub fn push_key(&self, key_code: i32, pressed: bool, meta_state: i32) {
         let Some(key) = android_key_to_egui(key_code) else { return };
+        let modifiers = android_meta_to_modifiers(meta_state);
+        if pressed
+            && key == Key::V
+            && modifiers.ctrl
+            && let Some(text) = jni_bridge::get_clipboard_text()
+            && !text.is_empty()
+        {
+            self.ime_events.lock().unwrap_or_else(|e| e.into_inner()).push(Event::Paste(text));
+        }
         self.ime_events.lock().unwrap_or_else(|e| e.into_inner()).push(Event::Key {
             key,
             physical_key: Some(key),
             pressed,
             repeat: false,
-            modifiers: android_meta_to_modifiers(meta_state),
+            modifiers,
         });
         self.wake();
     }
@@ -128,7 +141,7 @@ impl ShellHub {
 
 pub fn run_android(android_app: AndroidApp) -> Result<(), String> {
     let hub = hub();
-    hub.set_waker(android_app.create_waker());
+    hub.reset_for_relaunch(android_app.create_waker());
     if let Some(dir) = jni_bridge::get_files_dir() {
         let _ = effectcraft_host::app_dirs::set_profile_root(PathBuf::from(dir));
     }
@@ -324,7 +337,16 @@ impl eframe::App for AndroidShell {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.app.ui(ui, frame);
-        let wants_ime = ui.ctx().output(|o| o.ime.is_some());
+        let (wants_ime, copied) = ui.ctx().output(|o| {
+            let copied = o.commands.iter().find_map(|cmd| match cmd {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            });
+            (o.ime.is_some(), copied)
+        });
+        if let Some(text) = copied {
+            let _ = jni_bridge::set_clipboard_text(&text);
+        }
         if wants_ime != self.ime_open {
             self.ime_open = wants_ime;
             jni_bridge::set_soft_keyboard_visible(wants_ime);
