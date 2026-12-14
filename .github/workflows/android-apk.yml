@@ -93,7 +93,7 @@ jobs:
             echo ""
             echo ""
             echo "---"
-            echo "Instale o arquivo `EffectCraft-v1.${{ github.run_number }}.apk` diretamente no seu tablet Android."
+            echo "Instale o arquivo **EffectCraft-v1.${{ github.run_number }}.apk** diretamente no seu tablet Android."
           } > RELEASE_NOTES.md
 
       - name: Upload EffectCraft APK artifact
