@@ -605,10 +605,10 @@ mod tests {
         ptrs.push_batch(MotionBatch { action: ACTION_DOWN, pointer_id: 1, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(100.0, 100.0, 1.0)] });
         ptrs.push_batch(MotionBatch { action: ACTION_POINTER_DOWN, pointer_id: 2, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(180.0, 100.0, 1.0)] });
         ptrs.drain_events(1.0);
-        ptrs.push_batch(MotionBatch { action: ACTION_POINTER_UP, pointer_id: 2, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(182.0, 101.0, 0.0)] });
+        ptrs.push_batch(MotionBatch { action: super::ACTION_POINTER_UP, pointer_id: 2, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(182.0, 101.0, 0.0)] });
         ptrs.push_batch(MotionBatch { action: ACTION_UP, pointer_id: 1, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(101.0, 100.0, 0.0)] });
         let evs = ptrs.drain_events(1.0);
-        assert!(evs.iter().any(|e| matches!(e, Event::Key { key: Key::Z, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.shift)));
+        assert!(evs.iter().any(|e| matches!(e, Event::Key { key: egui::Key::Z, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.shift)));
     }
 
     #[test]
@@ -618,10 +618,10 @@ mod tests {
         ptrs.push_batch(MotionBatch { action: ACTION_POINTER_DOWN, pointer_id: 2, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(160.0, 100.0, 1.0)] });
         ptrs.push_batch(MotionBatch { action: ACTION_POINTER_DOWN, pointer_id: 3, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(220.0, 100.0, 1.0)] });
         ptrs.drain_events(1.0);
-        ptrs.push_batch(MotionBatch { action: ACTION_POINTER_UP, pointer_id: 3, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(220.0, 100.0, 0.0)] });
-        ptrs.push_batch(MotionBatch { action: ACTION_POINTER_UP, pointer_id: 2, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(160.0, 100.0, 0.0)] });
+        ptrs.push_batch(MotionBatch { action: super::ACTION_POINTER_UP, pointer_id: 3, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(220.0, 100.0, 0.0)] });
+        ptrs.push_batch(MotionBatch { action: super::ACTION_POINTER_UP, pointer_id: 2, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(160.0, 100.0, 0.0)] });
         ptrs.push_batch(MotionBatch { action: ACTION_UP, pointer_id: 1, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(100.0, 100.0, 0.0)] });
         let evs = ptrs.drain_events(1.0);
-        assert!(evs.iter().any(|e| matches!(e, Event::Key { key: Key::Z, pressed: true, modifiers, .. } if modifiers.ctrl && modifiers.shift)));
+        assert!(evs.iter().any(|e| matches!(e, Event::Key { key: egui::Key::Z, pressed: true, modifiers, .. } if modifiers.ctrl && modifiers.shift)));
     }
 }
