@@ -87,6 +87,8 @@ pub struct AndroidPointers {
     multi_tap_max_fingers: usize,
     multi_tap_origins: Vec<(i32, Pos2)>,
     multi_tap_invalidated: bool,
+    radial_trigger: Option<Pos2>,
+    haptics: Vec<i32>,
 }
 
 impl AndroidPointers {
@@ -98,6 +100,14 @@ impl AndroidPointers {
         self.deferred_release.is_some()
             || self.pending_primary.is_some()
             || (self.finger_down.is_some() && !self.long_press_fired)
+    }
+
+    pub fn take_radial_trigger(&mut self) -> Option<Pos2> {
+        self.radial_trigger.take()
+    }
+
+    pub fn take_haptics(&mut self) -> Vec<i32> {
+        std::mem::take(&mut self.haptics)
     }
 
     pub fn drain_events(&mut self, pixels_per_point: f32) -> Vec<Event> {
@@ -339,10 +349,17 @@ impl AndroidPointers {
                     let m = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
                     out.push(Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed: true, repeat: false, modifiers: m });
                     out.push(Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed: false, repeat: false, modifiers: m });
-                } else if self.multi_tap_max_fingers >= 3 {
+                    self.haptics.push(1);
+                } else if self.multi_tap_max_fingers == 3 {
                     let m = Modifiers { ctrl: true, command: true, shift: true, ..Modifiers::NONE };
                     out.push(Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed: true, repeat: false, modifiers: m });
                     out.push(Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed: false, repeat: false, modifiers: m });
+                    self.haptics.push(1);
+                } else if self.multi_tap_max_fingers >= 4 {
+                    let n = self.multi_tap_origins.len().max(1) as f32;
+                    let sum = self.multi_tap_origins.iter().fold(egui::Vec2::ZERO, |acc, (_, p)| acc + p.to_vec2());
+                    self.radial_trigger = Some((sum / n).to_pos2());
+                    self.haptics.push(2);
                 }
             }
             self.multi_tap_start = None;
@@ -623,5 +640,22 @@ mod tests {
         ptrs.push_batch(MotionBatch { action: ACTION_UP, pointer_id: 1, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(100.0, 100.0, 0.0)] });
         let evs = ptrs.drain_events(1.0);
         assert!(evs.iter().any(|e| matches!(e, Event::Key { key: egui::Key::Z, pressed: true, modifiers, .. } if modifiers.ctrl && modifiers.shift)));
+    }
+
+    #[test]
+    fn four_finger_quick_tap_triggers_radial_menu() {
+        let mut ptrs = AndroidPointers::default();
+        for (id, x) in [(1, 100.0), (2, 160.0), (3, 220.0), (4, 280.0)] {
+            let action = if id == 1 { ACTION_DOWN } else { ACTION_POINTER_DOWN };
+            ptrs.push_batch(MotionBatch { action, pointer_id: id, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(x, 200.0, 1.0)] });
+        }
+        ptrs.drain_events(1.0);
+        for (id, x) in [(4, 280.0), (3, 220.0), (2, 160.0), (1, 100.0)] {
+            let action = if id == 1 { ACTION_UP } else { super::ACTION_POINTER_UP };
+            ptrs.push_batch(MotionBatch { action, pointer_id: id, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(x, 200.0, 0.0)] });
+        }
+        ptrs.drain_events(1.0);
+        let center = ptrs.take_radial_trigger().expect("4-finger tap triggers radial menu");
+        assert!((center.x - 190.0).abs() < 1.0 && (center.y - 200.0).abs() < 1.0);
     }
 }

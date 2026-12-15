@@ -55,6 +55,20 @@ pub fn set_soft_keyboard_visible(visible: bool) {
     });
 }
 
+pub fn perform_haptic(kind: i32) {
+    let _ = with_activity(|env, act| {
+        env.call_method(act, "performHaptic", "(I)V", &[JValue::Int(kind)]).map_err(|e| e.to_string())?;
+        Ok(())
+    });
+}
+
+pub fn set_keep_screen_on(keep_on: bool) {
+    let _ = with_activity(|env, act| {
+        env.call_method(act, "setKeepScreenOn", "(Z)V", &[JValue::Bool(jboolean::from(keep_on))]).map_err(|e| e.to_string())?;
+        Ok(())
+    });
+}
+
 pub fn set_clipboard_text(text: &str) -> Result<(), String> {
     with_activity(|env, act| {
         let s = env.new_string(text).map_err(|e| e.to_string())?;
@@ -210,6 +224,40 @@ pub extern "system" fn Java_ai_storyteller_effectcraft_EffectCraftActivity_nativ
     connected: jboolean,
 ) {
     shell::hub().set_hardware_keyboard(connected != 0);
+}
+
+// SAFETY: Called by `EffectCraftActivity` via JNI when files are shared or opened via Android Intent.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ai_storyteller_effectcraft_EffectCraftActivity_nativeOnIncomingFiles(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    paths_arr: JObjectArray<'_>,
+) {
+    if paths_arr.is_null() {
+        return;
+    }
+    let count = env.get_array_length(&paths_arr).unwrap_or(0);
+    let mut out = Vec::new();
+    for idx in 0..count {
+        if let Ok(elem) = env.get_object_array_element(&paths_arr, idx)
+            && !elem.is_null()
+            && let Ok(s) = env.get_string(&JString::from(elem))
+        {
+            out.push(String::from(s));
+        }
+    }
+    if !out.is_empty() {
+        shell::hub().push_incoming_files(out);
+    }
+}
+
+// SAFETY: Called by `EffectCraftActivity` via JNI from `onPause` to flush tablet UI/session state.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ai_storyteller_effectcraft_EffectCraftActivity_nativeOnAppPause(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) {
+    shell::hub().request_pause_flush();
 }
 
 // SAFETY: Called by `EffectCraftActivity` via JNI with packed 5-float pointer samples.

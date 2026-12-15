@@ -24,6 +24,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.DisplayCutout;
+import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
@@ -32,6 +33,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -73,6 +75,8 @@ public class EffectCraftActivity extends NativeActivity {
     private static native void nativeOnPointerBatch(int action, int pointerId, int toolType, int buttons, float[] samples);
     private static native void nativeAudioFill(float[] buffer, long playbackHeadFrames);
     private static native void nativeOnHardwareKeyboardChanged(boolean connected);
+    private static native void nativeOnIncomingFiles(String[] paths);
+    private static native void nativeOnAppPause();
 
     private final Map<Integer, Integer> pendingModes = new HashMap<>();
     private final ConcurrentHashMap<String, Uri> safSaveTargets = new ConcurrentHashMap<>();
@@ -108,6 +112,78 @@ public class EffectCraftActivity extends NativeActivity {
         applyTabletImmersiveMode();
         initSafSaveSync();
         updateHardwareKeyboardState(getResources().getConfiguration(), true);
+        handleIncomingIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncomingIntent(intent);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void handleIncomingIntent(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        String action = intent.getAction();
+        final List<Uri> uris = new ArrayList<>();
+        if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null) {
+            uris.add(intent.getData());
+        } else if (Intent.ACTION_SEND.equals(action)) {
+            Uri u = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (u != null) {
+                uris.add(u);
+            }
+        } else if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            ArrayList<Uri> list = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (list != null) {
+                uris.addAll(list);
+            }
+        }
+        if (uris.isEmpty()) {
+            return;
+        }
+        ioExecutor.execute(() -> {
+            List<String> mirrored = new ArrayList<>();
+            int req = (int) (System.currentTimeMillis() & 0x7FFF);
+            for (Uri u : uris) {
+                try {
+                    String path = copyUriToImports(req++, u);
+                    if (path != null && !path.isEmpty()) {
+                        mirrored.add(path);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (!mirrored.isEmpty()) {
+                nativeOnIncomingFiles(mirrored.toArray(new String[0]));
+            }
+        });
+    }
+
+    public void performHaptic(final int kind) {
+        runOnUiThread(() -> {
+            View decor = getWindow().getDecorView();
+            if (decor == null) {
+                return;
+            }
+            int code = kind == 2
+                    ? HapticFeedbackConstants.LONG_PRESS
+                    : (kind == 1 ? HapticFeedbackConstants.KEYBOARD_TAP : HapticFeedbackConstants.CLOCK_TICK);
+            decor.performHapticFeedback(code, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+        });
+    }
+
+    public void setKeepScreenOn(final boolean keepOn) {
+        runOnUiThread(() -> {
+            if (keepOn) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+        });
     }
 
     @Override
@@ -155,6 +231,7 @@ public class EffectCraftActivity extends NativeActivity {
 
     @Override
     protected void onPause() {
+        nativeOnAppPause();
         stopAudioOut();
         flushSafSavesAsync();
         super.onPause();
