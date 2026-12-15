@@ -28,6 +28,11 @@ cargo ndk -t arm64-v8a --platform 26 build --release -p effectcraft-android --li
 
 SO_SRC="$ROOT_DIR/target/aarch64-linux-android/release/libeffectcraft_android.so"
 cp "$SO_SRC" "$WORK_DIR/stage/lib/arm64-v8a/libeffectcraft_android.so"
+LLVM_STRIP="$(find "${ANDROID_NDK_HOME:-$SDK/ndk}" -name llvm-strip -type f 2>/dev/null | head -n 1 || true)"
+if [[ -n "$LLVM_STRIP" ]]; then
+  echo "Stripping debug symbols with $LLVM_STRIP"
+  "$LLVM_STRIP" --strip-unneeded "$WORK_DIR/stage/lib/arm64-v8a/libeffectcraft_android.so"
+fi
 
 echo "==> 2/7 Verifying 16KB ELF PT_LOAD alignment"
 READELF="$(find "$NDK/toolchains/llvm/prebuilt" -name llvm-readelf -type f | head -n 1)"
@@ -61,7 +66,15 @@ javac --release 11 \
 
 echo "==> 5/7 Compiling resources & linking APK with aapt2"
 "$AAPT2" compile --dir "$WORK_DIR/res" -o "$WORK_DIR/res.zip"
+VERSION_ARGS=()
+if [[ -n "${ANDROID_VERSION_CODE:-}" ]]; then
+  VERSION_ARGS+=(--version-code "$ANDROID_VERSION_CODE")
+fi
+if [[ -n "${ANDROID_VERSION_NAME:-}" ]]; then
+  VERSION_ARGS+=(--version-name "$ANDROID_VERSION_NAME")
+fi
 "$AAPT2" link \
+  "${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}" \
   -I "$PLATFORM_JAR" \
   --manifest "$ROOT_DIR/packaging/android/AndroidManifest.xml" \
   -o "$WORK_DIR/unaligned.apk" \
