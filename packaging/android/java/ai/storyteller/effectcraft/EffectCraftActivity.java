@@ -20,6 +20,7 @@ import android.os.FileObserver;
 import android.os.Process;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
+import android.system.Os;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -39,6 +40,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.MimeTypeMap;
 import android.widget.EditText;
+import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -66,6 +68,8 @@ public class EffectCraftActivity extends NativeActivity {
     private static final String IME_SENTINEL = "\u200B\u200B";
     private static final String PREFS_SAF_SAVES = "saf_save_targets";
     private static final String PREFS_SAF_TREES = "ec_saf_tree_targets";
+    private static final int REQ_SHARED_FONTS = 0x4F01;
+    private static final String PREFS_SHARED_FONTS = "craft_shared_fonts";
 
     private static native void nativeRegisterActivity(EffectCraftActivity activity);
     private static native void nativeOnSafeAreaInsets(float left, float top, float right, float bottom);
@@ -104,6 +108,7 @@ public class EffectCraftActivity extends NativeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        initSharedFontsEnv();
         super.onCreate(savedInstanceState);
         getWindow().takeInputQueue(null);
         nativeRegisterActivity(this);
@@ -190,6 +195,123 @@ public class EffectCraftActivity extends NativeActivity {
     protected void onResume() {
         super.onResume();
         updateHardwareKeyboardState(getResources().getConfiguration(), false);
+        syncSharedFontsAsync(false);
+    }
+
+    private File sharedFontsDir() {
+        File dir = new File(getFilesDir(), ".local/share/fonts");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private void initSharedFontsEnv() {
+        try {
+            File home = getFilesDir();
+            File xdg = new File(home, ".local/share");
+            sharedFontsDir();
+            Os.setenv("HOME", home.getAbsolutePath(), true);
+            Os.setenv("XDG_DATA_HOME", xdg.getAbsolutePath(), true);
+        } catch (Throwable ignored) {
+        }
+        syncSharedFontsAsync(false);
+    }
+
+    public void openSharedFontsPicker() {
+        runOnUiThread(() -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            try {
+                startActivityForResult(intent, REQ_SHARED_FONTS);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private void syncSharedFontsAsync(final boolean notifyUser) {
+        String saved = getSharedPreferences(PREFS_SHARED_FONTS, MODE_PRIVATE).getString("tree_uri", null);
+        if (saved == null || saved.isEmpty()) {
+            return;
+        }
+        final Uri treeUri = Uri.parse(saved);
+        ioExecutor.execute(() -> {
+            int count = mirrorSharedFontsTree(treeUri, sharedFontsDir());
+            if (notifyUser) {
+                runOnUiThread(() -> Toast.makeText(
+                        this,
+                        "Pasta de fontes vinculada: " + count + " fonte(s) sincronizada(s)",
+                        Toast.LENGTH_LONG
+                ).show());
+            }
+        });
+    }
+
+    private int mirrorSharedFontsTree(Uri treeUri, File targetDir) {
+        int copied = 0;
+        try {
+            String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+            copied = mirrorFontDocChildren(treeUri, rootDocId, targetDir, 0);
+        } catch (Throwable ignored) {
+        }
+        return copied;
+    }
+
+    private int mirrorFontDocChildren(Uri treeUri, String parentDocId, File targetDir, int depth) {
+        if (depth > 4) {
+            return 0;
+        }
+        int count = 0;
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+        String[] proj = new String[]{
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE
+        };
+        try (Cursor c = getContentResolver().query(childrenUri, proj, null, null, null)) {
+            if (c == null) {
+                return 0;
+            }
+            while (c.moveToNext()) {
+                String docId = c.getString(0);
+                String name = c.getString(1);
+                String mime = c.getString(2);
+                long size = c.isNull(3) ? -1L : c.getLong(3);
+                if (name == null || name.isEmpty()) {
+                    continue;
+                }
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    count += mirrorFontDocChildren(treeUri, docId, targetDir, depth + 1);
+                    continue;
+                }
+                String lower = name.toLowerCase();
+                if (!(lower.endsWith(".ttf") || lower.endsWith(".otf") || lower.endsWith(".ttc")
+                        || lower.endsWith(".otc") || lower.endsWith(".woff") || lower.endsWith(".woff2"))) {
+                    continue;
+                }
+                File out = new File(targetDir, name.replaceAll("[^a-zA-Z0-9._-]", "_"));
+                if (out.exists() && size > 0 && out.length() == size) {
+                    count++;
+                    continue;
+                }
+                Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+                try (InputStream in = getContentResolver().openInputStream(docUri);
+                     OutputStream os = new FileOutputStream(out)) {
+                    if (in != null) {
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            os.write(buf, 0, n);
+                        }
+                        count++;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return count;
     }
 
     @Override
@@ -756,6 +878,15 @@ public class EffectCraftActivity extends NativeActivity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQ_SHARED_FONTS) {
+            if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+                Uri uri = data.getData();
+                takePersistablePermissions(uri, false);
+                getSharedPreferences(PREFS_SHARED_FONTS, MODE_PRIVATE).edit().putString("tree_uri", uri.toString()).apply();
+                syncSharedFontsAsync(true);
+            }
+            return;
+        }
         Integer mode;
         synchronized (pendingModes) {
             mode = pendingModes.remove(requestCode);

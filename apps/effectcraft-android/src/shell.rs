@@ -415,6 +415,10 @@ impl eframe::App for AndroidShell {
         for kind in self.app.ui.touch_mods.take_haptics() {
             jni_bridge::perform_haptic(kind);
         }
+        if self.app.ui.touch_mods.font_folder_requested {
+            self.app.ui.touch_mods.font_folder_requested = false;
+            jni_bridge::open_shared_fonts_picker();
+        }
         if self.app.ui.touch_mods.dirty
             && let Some(ref p) = self.prefs_path
         {

@@ -69,6 +69,13 @@ pub fn set_keep_screen_on(keep_on: bool) {
     });
 }
 
+pub fn open_shared_fonts_picker() {
+    let _ = with_activity(|env, act| {
+        env.call_method(act, "openSharedFontsPicker", "()V", &[]).map_err(|e| e.to_string())?;
+        Ok(())
+    });
+}
+
 pub fn set_clipboard_text(text: &str) -> Result<(), String> {
     with_activity(|env, act| {
         let s = env.new_string(text).map_err(|e| e.to_string())?;
