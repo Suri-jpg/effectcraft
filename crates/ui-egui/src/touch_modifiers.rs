@@ -94,6 +94,7 @@ pub struct TouchModifiersState {
     shift_down_at: Option<Instant>,
     alt_down_at: Option<Instant>,
     ctrl_down_at: Option<Instant>,
+    was_virtual_mods: Modifiers,
 }
 
 impl Default for TouchModifiersState {
@@ -113,6 +114,7 @@ impl Default for TouchModifiersState {
             shift_down_at: None,
             alt_down_at: None,
             ctrl_down_at: None,
+            was_virtual_mods: Modifiers::NONE,
         }
     }
 }
@@ -165,19 +167,27 @@ impl TouchModifiersState {
     }
 
     pub fn apply_to_raw_input(&mut self, raw: &mut egui::RawInput) {
+        let mods = self.active_modifiers();
         if !self.is_shown() {
             self.queued_actions.clear();
+            if self.was_virtual_mods != Modifiers::NONE {
+                raw.events.push(Event::ModifiersChanged(Modifiers::NONE));
+                self.was_virtual_mods = Modifiers::NONE;
+            }
             return;
         }
-        let mods = self.active_modifiers();
+        let mut saw_mod_event = false;
         if mods.any() {
-            raw.modifiers.alt |= mods.alt;
-            raw.modifiers.ctrl |= mods.ctrl;
-            raw.modifiers.shift |= mods.shift;
-            raw.modifiers.mac_cmd |= mods.mac_cmd;
-            raw.modifiers.command |= mods.command;
             for ev in &mut raw.events {
                 match ev {
+                    Event::ModifiersChanged(m) => {
+                        m.alt |= mods.alt;
+                        m.ctrl |= mods.ctrl;
+                        m.shift |= mods.shift;
+                        m.mac_cmd |= mods.mac_cmd;
+                        m.command |= mods.command;
+                        saw_mod_event = true;
+                    }
                     Event::PointerButton { modifiers, .. }
                     | Event::Key { modifiers, .. }
                     | Event::MouseWheel { modifiers, .. } => {
@@ -191,13 +201,17 @@ impl TouchModifiersState {
                 }
             }
         }
+        if !saw_mod_event && mods != self.was_virtual_mods {
+            raw.events.push(Event::ModifiersChanged(mods));
+        }
+        self.was_virtual_mods = mods;
         if self.space_held {
             raw.events.push(Event::Key {
                 key: Key::Space,
                 physical_key: Some(Key::Space),
                 pressed: true,
                 repeat: true,
-                modifiers: raw.modifiers,
+                modifiers: mods,
             });
         }
         for action in self.queued_actions.drain(..) {
