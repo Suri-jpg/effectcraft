@@ -785,6 +785,8 @@ pub struct UiState {
     pub timeline: TimelineState,
     pub theme: crate::theme::ThemeKind,
     pub show_menu_bar: bool,
+    #[serde(skip)]
+    pub touch_mods: crate::touch_modifiers::TouchModifiersState,
     pub status: String,
     /// Effects & Presets search text.
     pub effects_search: String,
@@ -907,6 +909,7 @@ impl Default for UiState {
             timeline: TimelineState::default(),
             theme: Default::default(),
             show_menu_bar: true,
+            touch_mods: Default::default(),
             status: String::new(),
             effects_search: String::new(),
             effects_open: BTreeSet::new(),

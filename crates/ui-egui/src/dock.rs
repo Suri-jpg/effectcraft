@@ -217,6 +217,7 @@ pub const WORKSPACES: &[&str] = &[
     "Learn",
     "Essential Graphics",
     "Color",
+    "Tablet",
     "Undocked Panels",
 ];
 
@@ -254,6 +255,15 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
     use SplitSize::*;
     let right = |p: &[PanelKind], q: &[PanelKind]| vsplit(Ratio(0.45), tabs(p, 0), tabs(q, 0));
     match name {
+        "Tablet" => vsplit(
+            Ratio(0.56),
+            hsplit(
+                Ratio(0.68),
+                tabs(&[Composition, Layer, Footage], 0),
+                tabs(&[Properties, Project, EffectControls, EffectsPresets, Preview, Align], 0),
+            ),
+            tabs(&[Timeline, RenderQueue], 0),
+        ),
         "Animation" => vsplit(
             Ratio(0.55),
             hsplit(

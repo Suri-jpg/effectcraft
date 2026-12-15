@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchDeviceId, TouchId, TouchPhase};
+use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchDeviceId, TouchId, TouchPhase};
 
 pub const PEN_DEVICE: TouchDeviceId = TouchDeviceId(1);
 pub const FINGER_DEVICE: TouchDeviceId = TouchDeviceId(2);
@@ -32,6 +32,8 @@ pub const BUTTON_STYLUS_PRIMARY: i32 = 1 << 5;
 pub const SAMPLE_STRIDE: usize = 5;
 const TAP_DISAMBIGUATION: Duration = Duration::from_millis(45);
 const LONG_PRESS_DELAY: Duration = Duration::from_millis(450);
+const MULTI_TAP_MAX_DURATION: Duration = Duration::from_millis(260);
+const MULTI_TAP_MAX_DRIFT_PT: f32 = 18.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MotionSample {
@@ -81,6 +83,10 @@ pub struct AndroidPointers {
     long_press_fired: bool,
     primary: Option<i32>,
     button: Option<PointerButton>,
+    multi_tap_start: Option<Instant>,
+    multi_tap_max_fingers: usize,
+    multi_tap_origins: Vec<(i32, Pos2)>,
+    multi_tap_invalidated: bool,
 }
 
 impl AndroidPointers {
@@ -227,6 +233,16 @@ impl AndroidPointers {
                 out.push(Event::PointerGone);
             }
             self.two_finger_active = true;
+            if self.multi_tap_start.is_none() {
+                self.multi_tap_start = Some(Instant::now());
+                self.multi_tap_invalidated = false;
+                self.multi_tap_origins = self.fingers.clone();
+            } else if !self.multi_tap_invalidated
+                && !self.multi_tap_origins.iter().any(|(f, _)| *f == id)
+            {
+                self.multi_tap_origins.push((id, pos));
+            }
+            self.multi_tap_max_fingers = self.multi_tap_max_fingers.max(self.fingers.len());
             let (mid, dist) = two_finger_metrics(&self.fingers);
             self.prev_mid = Some(mid);
             self.prev_dist = Some(dist);
@@ -252,6 +268,11 @@ impl AndroidPointers {
             return;
         }
         if self.two_finger_active {
+            if !self.multi_tap_invalidated
+                && self.multi_tap_origins.iter().any(|(f, start)| *f == id && pos.distance(*start) > MULTI_TAP_MAX_DRIFT_PT)
+            {
+                self.multi_tap_invalidated = true;
+            }
             out.push(touch_ev(FINGER_DEVICE, id, TouchPhase::Move, pos, force));
             self.emit_two_finger_wheel_and_zoom(out);
             return;
@@ -309,6 +330,25 @@ impl AndroidPointers {
             self.prev_dist = None;
         }
         if self.fingers.is_empty() {
+            if action != ACTION_CANCEL
+                && let Some(t0) = self.multi_tap_start.take()
+                && !self.multi_tap_invalidated
+                && t0.elapsed() <= MULTI_TAP_MAX_DURATION
+            {
+                if self.multi_tap_max_fingers == 2 {
+                    let m = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+                    out.push(Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed: true, repeat: false, modifiers: m });
+                    out.push(Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed: false, repeat: false, modifiers: m });
+                } else if self.multi_tap_max_fingers >= 3 {
+                    let m = Modifiers { ctrl: true, command: true, shift: true, ..Modifiers::NONE };
+                    out.push(Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed: true, repeat: false, modifiers: m });
+                    out.push(Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed: false, repeat: false, modifiers: m });
+                }
+            }
+            self.multi_tap_start = None;
+            self.multi_tap_max_fingers = 0;
+            self.multi_tap_origins.clear();
+            self.multi_tap_invalidated = false;
             self.two_finger_active = false;
             self.finger_down = None;
             self.long_press_fired = false;
@@ -557,5 +597,31 @@ mod tests {
         let lift_evs = ptrs.drain_events(1.0);
         assert!(lift_evs.iter().any(|e| matches!(e, Event::PointerButton { button: PointerButton::Secondary, pressed: false, .. })));
         assert!(!lift_evs.iter().any(|e| matches!(e, Event::Touch { phase: TouchPhase::End, .. })));
+    }
+
+    #[test]
+    fn two_finger_quick_tap_emits_undo() {
+        let mut ptrs = AndroidPointers::default();
+        ptrs.push_batch(MotionBatch { action: ACTION_DOWN, pointer_id: 1, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(100.0, 100.0, 1.0)] });
+        ptrs.push_batch(MotionBatch { action: ACTION_POINTER_DOWN, pointer_id: 2, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(180.0, 100.0, 1.0)] });
+        ptrs.drain_events(1.0);
+        ptrs.push_batch(MotionBatch { action: ACTION_POINTER_UP, pointer_id: 2, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(182.0, 101.0, 0.0)] });
+        ptrs.push_batch(MotionBatch { action: ACTION_UP, pointer_id: 1, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(101.0, 100.0, 0.0)] });
+        let evs = ptrs.drain_events(1.0);
+        assert!(evs.iter().any(|e| matches!(e, Event::Key { key: Key::Z, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.shift)));
+    }
+
+    #[test]
+    fn three_finger_quick_tap_emits_redo() {
+        let mut ptrs = AndroidPointers::default();
+        ptrs.push_batch(MotionBatch { action: ACTION_DOWN, pointer_id: 1, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(100.0, 100.0, 1.0)] });
+        ptrs.push_batch(MotionBatch { action: ACTION_POINTER_DOWN, pointer_id: 2, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(160.0, 100.0, 1.0)] });
+        ptrs.push_batch(MotionBatch { action: ACTION_POINTER_DOWN, pointer_id: 3, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(220.0, 100.0, 1.0)] });
+        ptrs.drain_events(1.0);
+        ptrs.push_batch(MotionBatch { action: ACTION_POINTER_UP, pointer_id: 3, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(220.0, 100.0, 0.0)] });
+        ptrs.push_batch(MotionBatch { action: ACTION_POINTER_UP, pointer_id: 2, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(160.0, 100.0, 0.0)] });
+        ptrs.push_batch(MotionBatch { action: ACTION_UP, pointer_id: 1, tool_type: TOOL_TYPE_FINGER, buttons: 0, samples: vec![sample(100.0, 100.0, 0.0)] });
+        let evs = ptrs.drain_events(1.0);
+        assert!(evs.iter().any(|e| matches!(e, Event::Key { key: Key::Z, pressed: true, modifiers, .. } if modifiers.ctrl && modifiers.shift)));
     }
 }

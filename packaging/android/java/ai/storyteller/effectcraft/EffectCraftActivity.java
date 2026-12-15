@@ -7,6 +7,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Insets;
 import android.media.AudioAttributes;
@@ -23,6 +24,8 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.DisplayCutout;
+import android.view.InputDevice;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
@@ -69,6 +72,7 @@ public class EffectCraftActivity extends NativeActivity {
     private static native void nativeOnKeyEvent(int keyCode, boolean pressed, int metaState);
     private static native void nativeOnPointerBatch(int action, int pointerId, int toolType, int buttons, float[] samples);
     private static native void nativeAudioFill(float[] buffer, long playbackHeadFrames);
+    private static native void nativeOnHardwareKeyboardChanged(boolean connected);
 
     private final Map<Integer, Integer> pendingModes = new HashMap<>();
     private final ConcurrentHashMap<String, Uri> safSaveTargets = new ConcurrentHashMap<>();
@@ -80,6 +84,7 @@ public class EffectCraftActivity extends NativeActivity {
     private EditText imeBridge;
     private boolean resettingImeText = false;
     private boolean imeVisible = false;
+    private boolean lastHardwareKeyboard = false;
     private volatile String cachedClipboardText = null;
     private ClipboardManager.OnPrimaryClipChangedListener clipListener;
 
@@ -102,6 +107,40 @@ public class EffectCraftActivity extends NativeActivity {
         installImeBridge();
         applyTabletImmersiveMode();
         initSafSaveSync();
+        updateHardwareKeyboardState(getResources().getConfiguration(), true);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        updateHardwareKeyboardState(getResources().getConfiguration(), false);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        updateHardwareKeyboardState(newConfig, false);
+    }
+
+    private void updateHardwareKeyboardState(Configuration cfg, boolean forceNotify) {
+        boolean connected = cfg != null
+                && cfg.keyboard != Configuration.KEYBOARD_NOKEYS
+                && cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO;
+        if (!connected) {
+            for (int devId : InputDevice.getDeviceIds()) {
+                InputDevice dev = InputDevice.getDevice(devId);
+                if (dev != null
+                        && !dev.isVirtual()
+                        && dev.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC) {
+                    connected = true;
+                    break;
+                }
+            }
+        }
+        if (forceNotify || connected != lastHardwareKeyboard) {
+            lastHardwareKeyboard = connected;
+            nativeOnHardwareKeyboardChanged(connected);
+        }
     }
 
     @Override
@@ -110,6 +149,7 @@ public class EffectCraftActivity extends NativeActivity {
         if (hasFocus) {
             applyTabletImmersiveMode();
             refreshClipboardCacheOnUiThread();
+            updateHardwareKeyboardState(getResources().getConfiguration(), false);
         }
     }
 
@@ -909,6 +949,16 @@ public class EffectCraftActivity extends NativeActivity {
         if (event != null) {
             int action = event.getAction();
             int keyCode = event.getKeyCode();
+            if (action == KeyEvent.ACTION_DOWN && event.getDeviceId() != KeyCharacterMap.VIRTUAL_KEYBOARD) {
+                InputDevice dev = event.getDevice();
+                if (dev != null
+                        && !dev.isVirtual()
+                        && dev.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC
+                        && !lastHardwareKeyboard) {
+                    lastHardwareKeyboard = true;
+                    nativeOnHardwareKeyboardChanged(true);
+                }
+            }
             if (action == KeyEvent.ACTION_MULTIPLE && event.getCharacters() != null) {
                 commitTextWithNewlines(event.getCharacters());
                 return true;

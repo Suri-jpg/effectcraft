@@ -217,6 +217,7 @@ impl eframe::App for EffectcraftApp {
         if pointer_wrap::prepare_input(ctx, raw_input, injected) {
             self.session.history.merge_key = None;
         }
+        self.ui.touch_mods.apply_to_raw_input(raw_input);
     }
 
     /// The logic-only tick: run `tick`, close the IME pass with `finish_ime_logic` and, last, the root window's close

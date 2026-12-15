@@ -202,6 +202,16 @@ pub extern "system" fn Java_ai_storyteller_effectcraft_EffectCraftActivity_nativ
     shell::hub().push_key(key_code, pressed != 0, meta_state);
 }
 
+// SAFETY: Called by `EffectCraftActivity` via JNI when an external hardware keyboard connects or disconnects.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ai_storyteller_effectcraft_EffectCraftActivity_nativeOnHardwareKeyboardChanged(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    connected: jboolean,
+) {
+    shell::hub().set_hardware_keyboard(connected != 0);
+}
+
 // SAFETY: Called by `EffectCraftActivity` via JNI with packed 5-float pointer samples.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_ai_storyteller_effectcraft_EffectCraftActivity_nativeOnPointerBatch(

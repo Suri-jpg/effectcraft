@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -33,6 +33,7 @@ pub struct ShellHub {
     next_saf_id: AtomicI32,
     ctx: Mutex<Option<egui::Context>>,
     waker: Mutex<Option<AndroidAppWaker>>,
+    hardware_keyboard: AtomicBool,
 }
 
 static HUB: OnceLock<Arc<ShellHub>> = OnceLock::new();
@@ -48,6 +49,7 @@ pub fn hub() -> Arc<ShellHub> {
             next_saf_id: AtomicI32::new(1),
             ctx: Mutex::new(None),
             waker: Mutex::new(None),
+            hardware_keyboard: AtomicBool::new(false),
         })
     }))
 }
@@ -83,6 +85,15 @@ impl ShellHub {
     pub fn set_safe_area_insets(&self, insets_px: [f32; 4]) {
         *self.safe_area_px.lock().unwrap_or_else(|e| e.into_inner()) = insets_px;
         self.wake();
+    }
+
+    pub fn set_hardware_keyboard(&self, connected: bool) {
+        self.hardware_keyboard.store(connected, Ordering::Relaxed);
+        self.wake();
+    }
+
+    pub fn hardware_keyboard(&self) -> bool {
+        self.hardware_keyboard.load(Ordering::Relaxed)
     }
 
     pub fn push_text(&self, text: String) {
@@ -161,6 +172,12 @@ pub fn run_android(android_app: AndroidApp) -> Result<(), String> {
             let mut session = effectcraft_host::session();
             session.load_settings();
             let mut app = EffectcraftApp::new(session);
+            app.ui.touch_mods.visible = true;
+            app.ui.touch_mods.set_hardware_keyboard(hub.hardware_keyboard());
+            if app.ui.workspace == "Default" {
+                app.ui.workspace = "Tablet".into();
+                app.ui.dock = effectcraft_ui_egui::dock::Workspace::new(effectcraft_ui_egui::dock::workspace("Tablet"));
+            }
             install_hooks(&mut app, Arc::clone(&hub));
             Ok(Box::new(AndroidShell { app, hub: Arc::clone(&hub), ime_open: false }))
         }),
@@ -322,6 +339,7 @@ impl eframe::App for AndroidShell {
             raw.events.append(&mut events);
         }
         drop(events);
+        self.app.ui.touch_mods.set_hardware_keyboard(self.hub.hardware_keyboard());
         self.app.raw_input_hook(ctx, raw);
     }
 
@@ -336,6 +354,7 @@ impl eframe::App for AndroidShell {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        apply_tablet_ergonomics(ui.ctx());
         self.app.ui(ui, frame);
         let (wants_ime, copied) = ui.ctx().output(|o| {
             let copied = o.commands.iter().find_map(|cmd| match cmd {
@@ -360,4 +379,15 @@ impl eframe::App for AndroidShell {
         self.app.on_exit();
         effectcraft_host::stop_helpers();
     }
+}
+
+fn apply_tablet_ergonomics(ctx: &egui::Context) {
+    ctx.all_styles_mut(|s| {
+        s.interaction.selectable_labels = false;
+        s.interaction.resize_grab_radius_side = 12.0;
+        s.interaction.resize_grab_radius_corner = 16.0;
+        s.spacing.interact_size.y = s.spacing.interact_size.y.max(28.0);
+        s.spacing.scroll.bar_width = 12.0;
+        s.spacing.scroll.floating_width = 10.0;
+    });
 }

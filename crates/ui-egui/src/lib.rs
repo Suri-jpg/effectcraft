@@ -50,6 +50,7 @@ mod property_display;
 pub mod state;
 pub mod theme;
 pub mod updates_ui;
+pub mod touch_modifiers;
 pub mod widgets;
 mod workspace_state;
 
