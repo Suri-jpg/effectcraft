@@ -267,6 +267,21 @@ pub extern "system" fn Java_ai_storyteller_effectcraft_EffectCraftActivity_nativ
     shell::hub().request_pause_flush();
 }
 
+// SAFETY: Called by `EffectCraftActivity` via JNI after shared fonts finish mirroring to disk.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ai_storyteller_effectcraft_EffectCraftActivity_nativeOnFontsSynced(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    _paths: JObjectArray<'_>,
+) {
+    std::thread::spawn(|| {
+        let _ = effectcraft_text::fonts::rescan_system();
+        shell::hub().push_action(Box::new(|app| {
+            app.frames.clear();
+        }));
+    });
+}
+
 // SAFETY: Called by `EffectCraftActivity` via JNI with packed 5-float pointer samples.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_ai_storyteller_effectcraft_EffectCraftActivity_nativeOnPointerBatch(
