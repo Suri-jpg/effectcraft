@@ -2757,6 +2757,7 @@ dependencies = [
  "android_logger",
  "effectcraft-engine",
  "effectcraft-host",
+ "effectcraft-text",
  "effectcraft-ui-egui",
  "eframe",
  "egui",
