@@ -21,6 +21,20 @@ pub fn android_key_to_egui(key_code: i32) -> Option<Key> {
         67 => Some(Key::Backspace),
         111 => Some(Key::Escape),
         112 => Some(Key::Delete),
+        55 => Some(Key::Comma),
+        56 => Some(Key::Period),
+        69 => Some(Key::Minus),
+        70 => Some(Key::Equals),
+        71 => Some(Key::OpenBracket),
+        72 => Some(Key::CloseBracket),
+        73 => Some(Key::Backslash),
+        74 => Some(Key::Semicolon),
+        75 => Some(Key::Quote),
+        76 => Some(Key::Slash),
+        81 => Some(Key::Plus),
+        92 => Some(Key::PageUp),
+        93 => Some(Key::PageDown),
+        131..=142 => function_key(key_code - 131),
         122 => Some(Key::Home),
         123 => Some(Key::End),
         29..=54 => letter_key(key_code - 29),
@@ -35,6 +49,14 @@ fn letter_key(offset: i32) -> Option<Key> {
         Key::N, Key::O, Key::P, Key::Q, Key::R, Key::S, Key::T, Key::U, Key::V, Key::W, Key::X, Key::Y, Key::Z,
     ];
     usize::try_from(offset).ok().and_then(|idx| LETTERS.get(idx).copied())
+}
+
+fn function_key(offset: i32) -> Option<Key> {
+    const FKEYS: [Key; 12] = [
+        Key::F1, Key::F2, Key::F3, Key::F4, Key::F5, Key::F6,
+        Key::F7, Key::F8, Key::F9, Key::F10, Key::F11, Key::F12,
+    ];
+    usize::try_from(offset).ok().and_then(|idx| FKEYS.get(idx).copied())
 }
 
 fn digit_key(offset: i32) -> Option<Key> {

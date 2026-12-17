@@ -95,6 +95,7 @@ public class EffectCraftActivity extends NativeActivity {
     private EditText imeBridge;
     private boolean resettingImeText = false;
     private boolean imeVisible = false;
+    private long lastBackPressMs = 0L;
     private boolean lastHardwareKeyboard = false;
     private volatile String cachedClipboardText = null;
     private ClipboardManager.OnPrimaryClipChangedListener clipListener;
@@ -121,6 +122,7 @@ public class EffectCraftActivity extends NativeActivity {
         initSafSaveSync();
         updateHardwareKeyboardState(getResources().getConfiguration(), true);
         handleIncomingIntent(getIntent());
+        cleanupOldSafMirrors();
     }
 
     @Override
@@ -1246,4 +1248,45 @@ public class EffectCraftActivity extends NativeActivity {
         }
         return super.dispatchKeyEvent(event);
     }
+
+    private void cleanupOldSafMirrors() {
+        ioExecutor.execute(() -> {
+            try {
+                File dir = new File(getFilesDir(), "saf_imports");
+                File[] files = dir.listFiles();
+                if (files == null) {
+                    return;
+                }
+                long cutoff = System.currentTimeMillis() - (48L * 3600_000L);
+                for (File f : files) {
+                    if (!f.isFile() || f.lastModified() >= cutoff) {
+                        continue;
+                    }
+                    if (safSaveTargets.containsKey(f.getAbsolutePath())) {
+                        continue;
+                    }
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        nativeOnKeyEvent(KeyEvent.KEYCODE_ESCAPE, true, 0);
+        nativeOnKeyEvent(KeyEvent.KEYCODE_ESCAPE, false, 0);
+        long now = System.currentTimeMillis();
+        if (now - lastBackPressMs < 1800L) {
+            nativeOnAppPause();
+            flushSafSavesAsync();
+            moveTaskToBack(true);
+            return;
+        }
+        lastBackPressMs = now;
+        Toast.makeText(this, "Volte novamente para sair (projeto salvo)", Toast.LENGTH_SHORT).show();
+    }
+
 }

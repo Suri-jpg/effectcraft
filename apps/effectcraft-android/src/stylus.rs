@@ -33,7 +33,7 @@ pub const SAMPLE_STRIDE: usize = 5;
 const TAP_DISAMBIGUATION: Duration = Duration::from_millis(45);
 const LONG_PRESS_DELAY: Duration = Duration::from_millis(450);
 const MULTI_TAP_MAX_DURATION: Duration = Duration::from_millis(260);
-const MULTI_TAP_MAX_DRIFT_PT: f32 = 18.0;
+const MULTI_TAP_MAX_DRIFT_PT: f32 = 10.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MotionSample {
@@ -416,6 +416,9 @@ impl AndroidPointers {
             && dist > 10.0
         {
             let ratio = (dist / pd).clamp(0.5, 2.0);
+            if (dist - pd).abs() > 3.0 {
+                self.multi_tap_invalidated = true;
+            }
             if (ratio - 1.0).abs() > 0.002 {
                 out.push(Event::Zoom(ratio));
             }
