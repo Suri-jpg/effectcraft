@@ -441,8 +441,9 @@ pub fn show_docked(app: &mut EffectcraftApp, ui: &mut Ui, body: Rect) -> Rect {
 pub fn show_floating(app: &mut EffectcraftApp, ctx: &egui::Context) {
     let t = app.tokens;
     let screen = ctx.content_rect();
-    if app.ui.touch_mods.radial_open {
-        show_radial_menu(&mut app.ui.touch_mods, ctx, &t, screen);
+    let radial_anim = ctx.animate_bool_with_time(egui::Id::unique("radial-menu-anim"), app.ui.touch_mods.radial_open, 0.16);
+    if app.ui.touch_mods.radial_open || radial_anim > 0.01 {
+        show_radial_menu(&mut app.ui.touch_mods, ctx, &t, screen, radial_anim);
     }
     if !app.ui.touch_mods.is_shown() || app.ui.touch_mods.dock_mode != TouchDockMode::Floating {
         return;
@@ -493,7 +494,7 @@ pub fn show_floating(app: &mut EffectcraftApp, ctx: &egui::Context) {
         });
 }
 
-fn show_radial_menu(state: &mut TouchModifiersState, ctx: &egui::Context, t: &Tokens, screen: Rect) {
+fn show_radial_menu(state: &mut TouchModifiersState, ctx: &egui::Context, t: &Tokens, screen: Rect, anim: f32) {
     const ITEMS: [(&str, QueuedAction); 8] = [
         ("PLAY", QueuedAction::SpaceToggle),
         ("EASE", QueuedAction::EasyEase),
