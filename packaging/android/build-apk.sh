@@ -66,17 +66,21 @@ javac --release 11 \
 
 echo "==> 5/7 Compiling resources & linking APK with aapt2"
 "$AAPT2" compile --dir "$WORK_DIR/res" -o "$WORK_DIR/res.zip"
+MANIFEST_PATH="$WORK_DIR/AndroidManifest.xml"
+cp "$ROOT_DIR/packaging/android/AndroidManifest.xml" "$MANIFEST_PATH"
 VERSION_ARGS=()
 if [[ -n "${ANDROID_VERSION_CODE:-}" ]]; then
+  sed -i -E "s/android:versionCode=\"[^\"]*\"/android:versionCode=\"${ANDROID_VERSION_CODE}\"/" "$MANIFEST_PATH"
   VERSION_ARGS+=(--version-code "$ANDROID_VERSION_CODE")
 fi
 if [[ -n "${ANDROID_VERSION_NAME:-}" ]]; then
+  sed -i -E "s/android:versionName=\"[^\"]*\"/android:versionName=\"${ANDROID_VERSION_NAME}\"/" "$MANIFEST_PATH"
   VERSION_ARGS+=(--version-name "$ANDROID_VERSION_NAME")
 fi
 "$AAPT2" link \
   "${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}" \
   -I "$PLATFORM_JAR" \
-  --manifest "$ROOT_DIR/packaging/android/AndroidManifest.xml" \
+  --manifest "$MANIFEST_PATH" \
   -o "$WORK_DIR/unaligned.apk" \
   "$WORK_DIR/res.zip"
 
@@ -125,3 +129,7 @@ echo "==> 7/7 Verifying signed APK"
 "$APKSIGNER" verify --verbose "$APK_OUT"
 "$AAPT2" dump badging "$APK_OUT" | head -n 10
 ls -lh "$APK_OUT"
+
+if [[ -n "${ANDROID_VERSION_NAME:-}" ]]; then
+  "$AAPT2" dump badging "$OUT_APK" | grep -F "versionName='${ANDROID_VERSION_NAME}'"
+fi
