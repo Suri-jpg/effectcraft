@@ -131,5 +131,5 @@ echo "==> 7/7 Verifying signed APK"
 ls -lh "$APK_OUT"
 
 if [[ -n "${ANDROID_VERSION_NAME:-}" ]]; then
-  "$AAPT2" dump badging "$OUT_APK" | grep -F "versionName='${ANDROID_VERSION_NAME}'"
+  "$AAPT2" dump badging "$APK_OUT" | grep -F "versionName='${ANDROID_VERSION_NAME}'"
 fi
