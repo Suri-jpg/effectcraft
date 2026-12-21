@@ -419,6 +419,9 @@ impl eframe::App for AndroidShell {
             self.app.ui.touch_mods.font_folder_requested = false;
             jni_bridge::open_shared_fonts_picker();
         }
+        if let Some(action) = self.app.ui.touch_mods.link_action_requested.take() {
+            jni_bridge::handle_link_action(action);
+        }
         if self.app.ui.touch_mods.dirty
             && let Some(ref p) = self.prefs_path
         {

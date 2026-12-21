@@ -59,7 +59,8 @@ echo "==> 4/7 Compiling Java EffectCraftActivity & generating classes.dex"
 javac --release 11 \
   -classpath "$PLATFORM_JAR" \
   -d "$WORK_DIR/classes" \
-  "$ROOT_DIR/packaging/android/java/ai/storyteller/effectcraft/EffectCraftActivity.java"
+  "$ROOT_DIR/packaging/android/java/ai/storyteller/effectcraft/EffectCraftActivity.java" \
+  "$ROOT_DIR/packaging/android/java/ai/storyteller/effectcraft/CraftLinkClient.java"
 
 "$D8" --min-api 26 --lib "$PLATFORM_JAR" --output "$WORK_DIR/dex" \
   "$WORK_DIR/classes/ai/storyteller/effectcraft/"*.class
