@@ -587,7 +587,7 @@ public class EffectCraftActivity extends NativeActivity {
                 }
             }
         });
-        addContentView(imeBridge, new ViewGroup.LayoutParams(2, 2));
+        addContentView(imeBridge, new ViewGroup.LayoutParams(8, 8));
     }
 
     private void resetImeSentinel(Editable s) {
@@ -691,8 +691,37 @@ public class EffectCraftActivity extends NativeActivity {
                 imeBridge.setFocusable(true);
                 imeBridge.setFocusableInTouchMode(true);
                 imeBridge.requestFocus();
-                imeBridge.post(() -> imm.showSoftInput(imeBridge, InputMethodManager.SHOW_IMPLICIT));
+                imeBridge.post(() -> {
+                    imeBridge.requestFocus();
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        WindowInsetsController wic = getWindow().getInsetsController();
+                        if (wic != null) {
+                            wic.show(WindowInsets.Type.ime());
+                        }
+                    }
+                    imm.showSoftInput(imeBridge, InputMethodManager.SHOW_IMPLICIT);
+                });
+                imeBridge.postDelayed(() -> {
+                    if (imeVisible && imeBridge != null && imeBridge.getVisibility() == View.VISIBLE) {
+                        imeBridge.requestFocus();
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            WindowInsetsController wic = getWindow().getInsetsController();
+                            if (wic != null) {
+                                wic.show(WindowInsets.Type.ime());
+                            }
+                        }
+                        @SuppressWarnings("deprecation")
+                        int forced = InputMethodManager.SHOW_FORCED;
+                        imm.showSoftInput(imeBridge, forced);
+                    }
+                }, 90L);
             } else {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    WindowInsetsController wic = getWindow().getInsetsController();
+                    if (wic != null) {
+                        wic.hide(WindowInsets.Type.ime());
+                    }
+                }
                 imm.hideSoftInputFromWindow(imeBridge.getWindowToken(), 0);
                 imeBridge.clearFocus();
                 imeBridge.setFocusable(false);
@@ -1268,6 +1297,12 @@ public class EffectCraftActivity extends NativeActivity {
             }
             if (keyCode == KeyEvent.KEYCODE_BACK) {
                 return super.dispatchKeyEvent(event);
+            }
+            if ((keyCode == KeyEvent.KEYCODE_STYLUS_BUTTON_PRIMARY || keyCode == KeyEvent.KEYCODE_STYLUS_BUTTON_SECONDARY)
+                    && action == KeyEvent.ACTION_DOWN) {
+                float[] packed = new float[]{getWindow().getDecorView().getWidth() * 0.5f, getWindow().getDecorView().getHeight() * 0.5f, 0f, 0f, 0f};
+                nativeOnPointerBatch(11, 0, MotionEvent.TOOL_TYPE_STYLUS, MotionEvent.BUTTON_STYLUS_PRIMARY, packed);
+                return true;
             }
             return true;
         }

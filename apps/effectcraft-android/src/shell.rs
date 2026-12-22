@@ -427,12 +427,14 @@ impl eframe::App for AndroidShell {
         {
             self.app.ui.touch_mods.save_prefs(p);
         }
+        let egui_wants_kb = ui.ctx().egui_wants_keyboard_input();
+        let hw_kb = self.hub.hardware_keyboard();
         let (wants_ime, copied) = ui.ctx().output(|o| {
             let copied = o.commands.iter().find_map(|cmd| match cmd {
                 egui::OutputCommand::CopyText(text) => Some(text.clone()),
                 _ => None,
             });
-            (o.ime.is_some(), copied)
+            ((o.ime.is_some() || egui_wants_kb) && !hw_kb, copied)
         });
         if let Some(text) = copied {
             let _ = jni_bridge::set_clipboard_text(&text);
